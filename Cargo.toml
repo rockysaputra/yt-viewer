@@ -17,6 +17,7 @@ serde = { version = "1", features = ["derive"] }
 toml = "0.8"
 dirs = "5"
 anyhow = "1"
+dotenvy = "0.15"
 futures = "0.3"
 tempfile = "3"
 symphonia = { version = "0.5.5", features = ["isomp4", "aac"] }

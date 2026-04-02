@@ -21,6 +21,9 @@ use tokio::sync::mpsc;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    // Load .env file from current dir or any parent dir (silently ignore if missing)
+    dotenvy::dotenv().ok();
+
     let api_key = config::Config::api_key().unwrap_or_else(|_| {
         eprintln!("Warning: YOUTUBE_API_KEY not set. Search will not work.");
         String::new()
