@@ -115,13 +115,16 @@ async fn fetch_and_play(url: &str, sink: &Sink) -> anyhow::Result<()> {
     tmp.write_all(&bytes)?;
     let path = tmp.path().to_owned();
 
-    // Decode with symphonia (handles m4a/aac correctly with byte_len)
+    // Decode with symphonia — auto-detect format from content (no hardcoded hint)
     let file = File::open(&path)?;
     let src = FileSource::new(file)?;
     let mss = MediaSourceStream::new(Box::new(src), Default::default());
 
+    // Try to extract extension hint from URL path (e.g. .m4a, .webm, .opus)
     let mut hint = Hint::new();
-    hint.with_extension("m4a");
+    if let Some(ext) = url.split('?').next().and_then(|p| p.rsplit('.').next()) {
+        hint.with_extension(ext);
+    }
 
     let probed = symphonia::default::get_probe()
         .format(&hint, mss, &FormatOptions::default(), &MetadataOptions::default())

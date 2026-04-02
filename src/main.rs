@@ -137,7 +137,7 @@ async fn run_app(
                                         let _ = net_tx.send(NetworkCommand::FetchStreamUrl(prev.id)).await;
                                     }
                                 }
-                                (KeyCode::Char('+'), _) => {
+                                (KeyCode::Char('+'), _) | (KeyCode::Char('='), _) => {
                                     app.volume = (app.volume + 0.05).min(1.0);
                                     let _ = audio_tx.send(AudioCommand::SetVolume(app.volume)).await;
                                 }

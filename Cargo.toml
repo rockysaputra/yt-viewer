@@ -21,7 +21,7 @@ anyhow = "1"
 dotenvy = "0.15"
 futures = "0.3"
 tempfile = "3"
-symphonia = { version = "0.5.5", features = ["isomp4", "aac"] }
+symphonia = { version = "0.5.5", features = ["isomp4", "aac", "mkv", "ogg", "vorbis"] }
 
 [dev-dependencies]
 tokio-test = "0.4"
