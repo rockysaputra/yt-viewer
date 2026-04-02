@@ -1,3 +1,206 @@
-fn main() {
-    println!("Hello, world!");
+mod app;
+mod audio;
+mod config;
+mod events;
+mod input;
+mod network;
+mod ui;
+mod youtube;
+
+use app::{App, Focus};
+use crossterm::{
+    execute,
+    terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
+};
+use events::{AppEvent, AudioCommand};
+use input::run_input_actor;
+use network::{run_network_actor, NetworkCommand};
+use ratatui::{backend::CrosstermBackend, Terminal};
+use std::io;
+use tokio::sync::mpsc;
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    let api_key = config::Config::api_key().unwrap_or_else(|_| {
+        eprintln!("Warning: YOUTUBE_API_KEY not set. Search will not work.");
+        String::new()
+    });
+
+    enable_raw_mode()?;
+    let mut stdout = io::stdout();
+    execute!(stdout, EnterAlternateScreen)?;
+    let backend = CrosstermBackend::new(stdout);
+    let mut terminal = Terminal::new(backend)?;
+
+    let result = run_app(&mut terminal, api_key).await;
+
+    disable_raw_mode()?;
+    execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
+    terminal.show_cursor()?;
+
+    result
+}
+
+async fn run_app(
+    terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
+    api_key: String,
+) -> anyhow::Result<()> {
+    let (event_tx, mut event_rx) = mpsc::channel::<AppEvent>(64);
+    let (audio_tx, audio_rx) = mpsc::channel::<AudioCommand>(16);
+    let (net_tx, net_rx) = mpsc::channel::<NetworkCommand>(16);
+
+    tokio::spawn(run_input_actor(event_tx.clone()));
+    tokio::spawn(run_network_actor(net_rx, event_tx.clone(), api_key));
+    audio::spawn_audio_thread(audio_rx, event_tx.clone());
+
+    let mut app = App::new();
+    let mut tick = tokio::time::interval(tokio::time::Duration::from_secs(1));
+
+    loop {
+        terminal.draw(|f| ui::render(f, &app))?;
+
+        tokio::select! {
+            Some(event) = event_rx.recv() => {
+                match event {
+                    AppEvent::Quit => break,
+
+                    AppEvent::SearchQueryChanged(ch) => {
+                        if app.focus == Focus::Search {
+                            if ch.is_empty() {
+                                app.search_input.pop();
+                            } else {
+                                app.search_input.push_str(&ch);
+                            }
+                        }
+                    }
+
+                    AppEvent::SearchSubmitted => {
+                        app.focus = Focus::Search;
+                        if !app.search_input.is_empty() {
+                            app.is_loading = true;
+                            app.status_message = Some("Searching...".to_string());
+                            let _ = net_tx.send(NetworkCommand::Search(app.search_input.clone())).await;
+                        }
+                    }
+
+                    AppEvent::SelectNext => {
+                        if app.selected_result + 1 < app.search_results.len() {
+                            app.selected_result += 1;
+                        }
+                        app.focus = Focus::Results;
+                    }
+                    AppEvent::SelectPrev => {
+                        if app.selected_result > 0 {
+                            app.selected_result -= 1;
+                        }
+                        app.focus = Focus::Results;
+                    }
+
+                    AppEvent::PlaySelected => {
+                        if app.focus == Focus::Search && !app.search_input.is_empty() {
+                            app.is_loading = true;
+                            app.status_message = Some("Searching...".to_string());
+                            let _ = net_tx.send(NetworkCommand::Search(app.search_input.clone())).await;
+                        } else if let Some(video) = app.search_results.get(app.selected_result).cloned() {
+                            app.now_playing = Some(video.clone());
+                            app.position_secs = 0;
+                            app.status_message = Some("Loading stream... (yt-dlp + download)".to_string());
+                            app.is_loading = true;
+                            let _ = net_tx.send(NetworkCommand::FetchStreamUrl(video.id)).await;
+                        }
+                    }
+
+                    AppEvent::AddToQueue => {
+                        if let Some(video) = app.search_results.get(app.selected_result).cloned() {
+                            app.queue.push_back(video);
+                        }
+                    }
+
+                    AppEvent::SearchResults(results) => {
+                        app.search_results = results;
+                        app.selected_result = 0;
+                        app.is_loading = false;
+                        app.status_message = None;
+                        app.focus = Focus::Results;
+                    }
+
+                    AppEvent::StreamUrl(url) => {
+                        app.is_loading = false;
+                        app.status_message = Some("Downloading audio...".to_string());
+                        let _ = audio_tx.send(AudioCommand::Play(url)).await;
+                    }
+
+                    AppEvent::NetworkError(msg) => {
+                        app.status_message = Some(format!("Error: {msg}"));
+                        app.is_loading = false;
+                    }
+
+                    AppEvent::TrackEnded => {
+                        app.status_message = None;
+                        if let Some(next) = app.advance_queue() {
+                            app.status_message = Some("Loading next track...".to_string());
+                            let _ = net_tx.send(NetworkCommand::FetchStreamUrl(next.id)).await;
+                        }
+                    }
+
+                    AppEvent::TogglePause => {
+                        app.is_paused = !app.is_paused;
+                        let cmd = if app.is_paused {
+                            AudioCommand::Pause
+                        } else {
+                            AudioCommand::Resume
+                        };
+                        let _ = audio_tx.send(cmd).await;
+                    }
+
+                    AppEvent::SeekForward => {
+                        let _ = audio_tx.send(AudioCommand::Seek(10)).await;
+                    }
+                    AppEvent::SeekBackward => {
+                        let _ = audio_tx.send(AudioCommand::Seek(-10)).await;
+                    }
+
+                    AppEvent::VolumeUp => {
+                        app.volume = (app.volume + 0.05).min(1.0);
+                        let _ = audio_tx.send(AudioCommand::SetVolume(app.volume)).await;
+                    }
+                    AppEvent::VolumeDown => {
+                        app.volume = (app.volume - 0.05).max(0.0);
+                        let _ = audio_tx.send(AudioCommand::SetVolume(app.volume)).await;
+                    }
+
+                    AppEvent::NextTrack => {
+                        if let Some(next) = app.advance_queue() {
+                            app.status_message = Some("Loading next track...".to_string());
+                            let _ = net_tx.send(NetworkCommand::FetchStreamUrl(next.id)).await;
+                        }
+                    }
+                    AppEvent::PrevTrack => {
+                        if let Some(prev) = app.prev_track() {
+                            app.status_message = Some("Loading previous track...".to_string());
+                            let _ = net_tx.send(NetworkCommand::FetchStreamUrl(prev.id)).await;
+                        }
+                    }
+
+                    AppEvent::ToggleShuffle => {
+                        app.shuffle = !app.shuffle;
+                    }
+                    AppEvent::ToggleRepeat => {
+                        app.repeat = app.repeat.next();
+                    }
+
+                    AppEvent::PositionTick(_) => {}
+                }
+            }
+
+            _ = tick.tick() => {
+                if !app.is_paused && app.now_playing.is_some() {
+                    app.position_secs += 1;
+                }
+            }
+        }
+    }
+
+    let _ = audio_tx.send(AudioCommand::Stop).await;
+    Ok(())
 }
