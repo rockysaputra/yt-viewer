@@ -1,0 +1,24 @@
+[package]
+name = "yt-viewer"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "yt-viewer"
+path = "src/main.rs"
+
+[dependencies]
+tokio = { version = "1", features = ["full"] }
+ratatui = "0.26"
+crossterm = "0.27"
+reqwest = { version = "0.12", features = ["json", "stream"] }
+rustube = "0.6"
+rodio = { version = "0.17", features = ["symphonia-all"] }
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
+dirs = "5"
+anyhow = "1"
+futures = "0.3"
+
+[dev-dependencies]
+tokio-test = "0.4"
