@@ -178,7 +178,10 @@ async fn run_app(
                             let _ = net_tx.send(NetworkCommand::FetchStreamUrl(next.id)).await;
                         } else if let Some(ref current) = app.now_playing.clone() {
                             app.status_message = Some("Fetching related videos...".to_string());
-                            let _ = net_tx.send(NetworkCommand::FetchRelated(current.id.clone())).await;
+                            let _ = net_tx.send(NetworkCommand::FetchRelated {
+                                channel: current.channel.clone(),
+                                title: current.title.clone(),
+                            }).await;
                         }
                     }
 

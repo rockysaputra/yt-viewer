@@ -133,60 +133,45 @@ pub async fn search(query: &str, api_key: &str) -> Result<Vec<VideoResult>> {
         .collect())
 }
 
-/// Fetch related videos for a given video ID using YouTube Data API v3.
-pub async fn get_related(video_id: &str, api_key: &str) -> Result<Vec<VideoResult>> {
-    let client = reqwest::Client::new();
-
-    let search_resp: SearchResponse = client
-        .get("https://www.googleapis.com/youtube/v3/search")
-        .query(&[
-            ("part", "id"),
-            ("type", "video"),
-            ("maxResults", "5"),
-            ("relatedToVideoId", video_id),
-            ("key", api_key),
+/// Fetch related videos via yt-dlp search (YouTube API relatedToVideoId is deprecated).
+/// Searches for more music from the same channel/artist.
+pub fn get_related(channel: &str, title: &str) -> Result<Vec<VideoResult>> {
+    // Search for similar content: channel name + song topic
+    let query = format!("ytsearch5:{channel} music");
+    let output = std::process::Command::new("yt-dlp")
+        .args([
+            "--flat-playlist",
+            "--print", "%(id)s\t%(title)s\t%(channel)s\t%(duration)s",
+            "--no-warnings",
+            &query,
         ])
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await?;
+        .output()?;
 
-    let ids: Vec<String> = search_resp
-        .items
-        .into_iter()
-        .map(|i| i.id.video_id)
-        .collect();
-
-    if ids.is_empty() {
-        return Ok(vec![]);
+    if !output.status.success() {
+        anyhow::bail!("yt-dlp search failed: {}", String::from_utf8_lossy(&output.stderr));
     }
 
-    let ids_str = ids.join(",");
-    let video_resp: VideoListResponse = client
-        .get("https://www.googleapis.com/youtube/v3/videos")
-        .query(&[
-            ("part", "snippet,contentDetails"),
-            ("id", ids_str.as_str()),
-            ("key", api_key),
-        ])
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await?;
-
-    Ok(video_resp
-        .items
-        .into_iter()
-        .map(|v| VideoResult {
-            id: v.id,
-            title: v.snippet.title,
-            channel: v.snippet.channel_title,
-            duration_secs: parse_iso8601_duration(&v.content_details.duration),
+    let stdout = String::from_utf8(output.stdout)?;
+    let results = stdout
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .filter_map(|line| {
+            let parts: Vec<&str> = line.splitn(4, '\t').collect();
+            if parts.len() < 4 { return None; }
+            // Skip the current track if it appears in results
+            if parts[1] == title { return None; }
+            Some(VideoResult {
+                id: parts[0].to_string(),
+                title: parts[1].to_string(),
+                channel: parts[2].to_string(),
+                duration_secs: parts[3].parse().unwrap_or(0),
+            })
         })
-        .collect())
+        .collect();
+
+    Ok(results)
 }
+
 
 /// Extract audio stream URL via yt-dlp.
 pub fn get_audio_stream_url(video_id: &str) -> Result<String> {

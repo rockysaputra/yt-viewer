@@ -6,7 +6,7 @@ use tokio::sync::mpsc;
 pub enum NetworkCommand {
     Search(String),
     FetchStreamUrl(String),
-    FetchRelated(String), // video_id of the currently playing track
+    FetchRelated { channel: String, title: String },
 }
 
 pub async fn run_network_actor(
@@ -26,8 +26,14 @@ pub async fn run_network_actor(
                     }
                 }
             }
-            NetworkCommand::FetchRelated(video_id) => {
-                match youtube::get_related(&video_id, &api_key).await {
+            NetworkCommand::FetchRelated { channel, title } => {
+                let result = tokio::task::spawn_blocking(move || {
+                    youtube::get_related(&channel, &title)
+                })
+                .await
+                .unwrap_or_else(|e| Err(anyhow::anyhow!("spawn_blocking failed: {e}")));
+
+                match result {
                     Ok(results) => {
                         let _ = event_tx.send(AppEvent::RelatedVideos(results)).await;
                     }
