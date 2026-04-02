@@ -21,6 +21,7 @@ pub enum AppEvent {
 
     // Network events
     SearchResults(Vec<crate::youtube::VideoResult>),
+    RelatedVideos(Vec<crate::youtube::VideoResult>),
     StreamUrl(String),
     NetworkError(String),
 

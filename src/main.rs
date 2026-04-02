@@ -140,6 +140,28 @@ async fn run_app(
                         if let Some(next) = app.advance_queue() {
                             app.status_message = Some("Loading next track...".to_string());
                             let _ = net_tx.send(NetworkCommand::FetchStreamUrl(next.id)).await;
+                        } else if let Some(ref current) = app.now_playing.clone() {
+                            // Queue empty — fetch related videos for auto-play
+                            app.status_message = Some("Fetching related videos...".to_string());
+                            let _ = net_tx.send(NetworkCommand::FetchRelated(current.id.clone())).await;
+                        }
+                    }
+
+                    AppEvent::RelatedVideos(videos) => {
+                        if videos.is_empty() {
+                            app.status_message = Some("No related videos found.".to_string());
+                        } else {
+                            // Add all to queue, play the first one immediately
+                            let mut iter = videos.into_iter();
+                            if let Some(first) = iter.next() {
+                                app.now_playing = Some(first.clone());
+                                app.position_secs = 0;
+                                app.status_message = Some("Auto-playing related video...".to_string());
+                                let _ = net_tx.send(NetworkCommand::FetchStreamUrl(first.id)).await;
+                            }
+                            for rest in iter {
+                                app.queue.push_back(rest);
+                            }
                         }
                     }
 

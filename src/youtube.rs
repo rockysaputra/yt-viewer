@@ -133,6 +133,61 @@ pub async fn search(query: &str, api_key: &str) -> Result<Vec<VideoResult>> {
         .collect())
 }
 
+/// Fetch related videos for a given video ID using YouTube Data API v3.
+pub async fn get_related(video_id: &str, api_key: &str) -> Result<Vec<VideoResult>> {
+    let client = reqwest::Client::new();
+
+    let search_resp: SearchResponse = client
+        .get("https://www.googleapis.com/youtube/v3/search")
+        .query(&[
+            ("part", "id"),
+            ("type", "video"),
+            ("maxResults", "5"),
+            ("relatedToVideoId", video_id),
+            ("key", api_key),
+        ])
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+
+    let ids: Vec<String> = search_resp
+        .items
+        .into_iter()
+        .map(|i| i.id.video_id)
+        .collect();
+
+    if ids.is_empty() {
+        return Ok(vec![]);
+    }
+
+    let ids_str = ids.join(",");
+    let video_resp: VideoListResponse = client
+        .get("https://www.googleapis.com/youtube/v3/videos")
+        .query(&[
+            ("part", "snippet,contentDetails"),
+            ("id", ids_str.as_str()),
+            ("key", api_key),
+        ])
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+
+    Ok(video_resp
+        .items
+        .into_iter()
+        .map(|v| VideoResult {
+            id: v.id,
+            title: v.snippet.title,
+            channel: v.snippet.channel_title,
+            duration_secs: parse_iso8601_duration(&v.content_details.duration),
+        })
+        .collect())
+}
+
 /// Extract audio stream URL via yt-dlp.
 pub fn get_audio_stream_url(video_id: &str) -> Result<String> {
     let url = format!("https://www.youtube.com/watch?v={video_id}");

@@ -6,6 +6,7 @@ use tokio::sync::mpsc;
 pub enum NetworkCommand {
     Search(String),
     FetchStreamUrl(String),
+    FetchRelated(String), // video_id of the currently playing track
 }
 
 pub async fn run_network_actor(
@@ -19,6 +20,16 @@ pub async fn run_network_actor(
                 match youtube::search(&query, &api_key).await {
                     Ok(results) => {
                         let _ = event_tx.send(AppEvent::SearchResults(results)).await;
+                    }
+                    Err(e) => {
+                        let _ = event_tx.send(AppEvent::NetworkError(e.to_string())).await;
+                    }
+                }
+            }
+            NetworkCommand::FetchRelated(video_id) => {
+                match youtube::get_related(&video_id, &api_key).await {
+                    Ok(results) => {
+                        let _ = event_tx.send(AppEvent::RelatedVideos(results)).await;
                     }
                     Err(e) => {
                         let _ = event_tx.send(AppEvent::NetworkError(e.to_string())).await;
