@@ -5,8 +5,7 @@ use std::collections::VecDeque;
 #[derive(Debug, Clone, PartialEq)]
 pub enum Focus {
     Search,
-    Results,
-    Queue,
+    Results
 }
 
 pub struct App {

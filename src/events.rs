@@ -1,23 +1,8 @@
 /// Events from all actors → App state loop
 #[derive(Debug)]
 pub enum AppEvent {
-    // Input events
-    SearchQueryChanged(String),
-    SearchSubmitted,
-    SelectNext,
-    SelectPrev,
-    PlaySelected,
-    AddToQueue,
-    TogglePause,
-    SeekForward,
-    SeekBackward,
-    VolumeUp,
-    VolumeDown,
-    NextTrack,
-    PrevTrack,
-    ToggleShuffle,
-    ToggleRepeat,
-    Quit,
+    // Raw key event — main loop maps this to actions based on focus
+    Key(crossterm::event::KeyCode, crossterm::event::KeyModifiers),
 
     // Network events
     SearchResults(Vec<crate::youtube::VideoResult>),
@@ -27,7 +12,6 @@ pub enum AppEvent {
 
     // Audio events
     TrackEnded,
-    PositionTick(u64),
 }
 
 /// Commands sent to the Audio actor

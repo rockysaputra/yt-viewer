@@ -2,6 +2,7 @@
 name = "yt-viewer"
 version = "0.1.0"
 edition = "2021"
+default-run = "yt-viewer"
 
 [[bin]]
 name = "yt-viewer"

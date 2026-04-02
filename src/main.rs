@@ -65,57 +65,90 @@ async fn run_app(
         tokio::select! {
             Some(event) = event_rx.recv() => {
                 match event {
-                    AppEvent::Quit => break,
-
-                    AppEvent::SearchQueryChanged(ch) => {
-                        if app.focus == Focus::Search {
-                            if ch.is_empty() {
-                                app.search_input.pop();
-                            } else {
-                                app.search_input.push_str(&ch);
-                            }
-                        }
-                    }
-
-                    AppEvent::SearchSubmitted => {
-                        app.focus = Focus::Search;
-                        if !app.search_input.is_empty() {
-                            app.is_loading = true;
-                            app.status_message = Some("Searching...".to_string());
-                            let _ = net_tx.send(NetworkCommand::Search(app.search_input.clone())).await;
-                        }
-                    }
-
-                    AppEvent::SelectNext => {
-                        if app.selected_result + 1 < app.search_results.len() {
-                            app.selected_result += 1;
-                        }
-                        app.focus = Focus::Results;
-                    }
-                    AppEvent::SelectPrev => {
-                        if app.selected_result > 0 {
-                            app.selected_result -= 1;
-                        }
-                        app.focus = Focus::Results;
-                    }
-
-                    AppEvent::PlaySelected => {
-                        if app.focus == Focus::Search && !app.search_input.is_empty() {
-                            app.is_loading = true;
-                            app.status_message = Some("Searching...".to_string());
-                            let _ = net_tx.send(NetworkCommand::Search(app.search_input.clone())).await;
-                        } else if let Some(video) = app.search_results.get(app.selected_result).cloned() {
-                            app.now_playing = Some(video.clone());
-                            app.position_secs = 0;
-                            app.status_message = Some("Loading stream... (yt-dlp + download)".to_string());
-                            app.is_loading = true;
-                            let _ = net_tx.send(NetworkCommand::FetchStreamUrl(video.id)).await;
-                        }
-                    }
-
-                    AppEvent::AddToQueue => {
-                        if let Some(video) = app.search_results.get(app.selected_result).cloned() {
-                            app.queue.push_back(video);
+                    AppEvent::Key(code, modifiers) => {
+                        use crossterm::event::{KeyCode, KeyModifiers};
+                        match app.focus {
+                            Focus::Search => match (code, modifiers) {
+                                (KeyCode::Esc, _) => {
+                                    app.focus = Focus::Results;
+                                }
+                                (KeyCode::Enter, _) => {
+                                    if !app.search_input.is_empty() {
+                                        app.is_loading = true;
+                                        app.status_message = Some("Searching...".to_string());
+                                        let _ = net_tx.send(NetworkCommand::Search(app.search_input.clone())).await;
+                                    }
+                                }
+                                (KeyCode::Backspace, _) => {
+                                    app.search_input.pop();
+                                }
+                                (KeyCode::Char('c'), KeyModifiers::CONTROL) => break,
+                                (KeyCode::Char(c), _) => {
+                                    app.search_input.push(c);
+                                }
+                                _ => {}
+                            },
+                            Focus::Results => match (code, modifiers) {
+                                (KeyCode::Char('q'), _) => break,
+                                (KeyCode::Char('c'), KeyModifiers::CONTROL) => break,
+                                (KeyCode::Char('/'), _) | (KeyCode::Char('i'), _) => {
+                                    app.focus = Focus::Search;
+                                }
+                                (KeyCode::Up, _) | (KeyCode::Char('k'), _) => {
+                                    if app.selected_result > 0 {
+                                        app.selected_result -= 1;
+                                    }
+                                }
+                                (KeyCode::Down, _) | (KeyCode::Char('j'), _) => {
+                                    if app.selected_result + 1 < app.search_results.len() {
+                                        app.selected_result += 1;
+                                    }
+                                }
+                                (KeyCode::Enter, _) => {
+                                    if let Some(video) = app.search_results.get(app.selected_result).cloned() {
+                                        app.now_playing = Some(video.clone());
+                                        app.position_secs = 0;
+                                        app.is_loading = true;
+                                        app.status_message = Some("Loading stream...".to_string());
+                                        let _ = net_tx.send(NetworkCommand::FetchStreamUrl(video.id)).await;
+                                    }
+                                }
+                                (KeyCode::Char('a'), _) => {
+                                    if let Some(video) = app.search_results.get(app.selected_result).cloned() {
+                                        app.queue.push_back(video);
+                                    }
+                                }
+                                (KeyCode::Char('p'), _) | (KeyCode::Char(' '), _) => {
+                                    app.is_paused = !app.is_paused;
+                                    let cmd = if app.is_paused { AudioCommand::Pause } else { AudioCommand::Resume };
+                                    let _ = audio_tx.send(cmd).await;
+                                }
+                                (KeyCode::Left, _) => { let _ = audio_tx.send(AudioCommand::Seek(-10)).await; }
+                                (KeyCode::Right, _) => { let _ = audio_tx.send(AudioCommand::Seek(10)).await; }
+                                (KeyCode::Char('n'), _) => {
+                                    if let Some(next) = app.advance_queue() {
+                                        app.status_message = Some("Loading next track...".to_string());
+                                        let _ = net_tx.send(NetworkCommand::FetchStreamUrl(next.id)).await;
+                                    }
+                                }
+                                (KeyCode::Char('b'), _) => {
+                                    if let Some(prev) = app.prev_track() {
+                                        app.status_message = Some("Loading previous track...".to_string());
+                                        let _ = net_tx.send(NetworkCommand::FetchStreamUrl(prev.id)).await;
+                                    }
+                                }
+                                (KeyCode::Char('+'), _) => {
+                                    app.volume = (app.volume + 0.05).min(1.0);
+                                    let _ = audio_tx.send(AudioCommand::SetVolume(app.volume)).await;
+                                }
+                                (KeyCode::Char('-'), _) => {
+                                    app.volume = (app.volume - 0.05).max(0.0);
+                                    let _ = audio_tx.send(AudioCommand::SetVolume(app.volume)).await;
+                                }
+                                (KeyCode::Char('s'), _) => { app.shuffle = !app.shuffle; }
+                                (KeyCode::Char('r'), _) => { app.repeat = app.repeat.next(); }
+                                _ => {}
+                            },
                         }
                     }
 
@@ -144,7 +177,6 @@ async fn run_app(
                             app.status_message = Some("Loading next track...".to_string());
                             let _ = net_tx.send(NetworkCommand::FetchStreamUrl(next.id)).await;
                         } else if let Some(ref current) = app.now_playing.clone() {
-                            // Queue empty — fetch related videos for auto-play
                             app.status_message = Some("Fetching related videos...".to_string());
                             let _ = net_tx.send(NetworkCommand::FetchRelated(current.id.clone())).await;
                         }
@@ -154,7 +186,6 @@ async fn run_app(
                         if videos.is_empty() {
                             app.status_message = Some("No related videos found.".to_string());
                         } else {
-                            // Add all to queue, play the first one immediately
                             let mut iter = videos.into_iter();
                             if let Some(first) = iter.next() {
                                 app.now_playing = Some(first.clone());
@@ -167,54 +198,6 @@ async fn run_app(
                             }
                         }
                     }
-
-                    AppEvent::TogglePause => {
-                        app.is_paused = !app.is_paused;
-                        let cmd = if app.is_paused {
-                            AudioCommand::Pause
-                        } else {
-                            AudioCommand::Resume
-                        };
-                        let _ = audio_tx.send(cmd).await;
-                    }
-
-                    AppEvent::SeekForward => {
-                        let _ = audio_tx.send(AudioCommand::Seek(10)).await;
-                    }
-                    AppEvent::SeekBackward => {
-                        let _ = audio_tx.send(AudioCommand::Seek(-10)).await;
-                    }
-
-                    AppEvent::VolumeUp => {
-                        app.volume = (app.volume + 0.05).min(1.0);
-                        let _ = audio_tx.send(AudioCommand::SetVolume(app.volume)).await;
-                    }
-                    AppEvent::VolumeDown => {
-                        app.volume = (app.volume - 0.05).max(0.0);
-                        let _ = audio_tx.send(AudioCommand::SetVolume(app.volume)).await;
-                    }
-
-                    AppEvent::NextTrack => {
-                        if let Some(next) = app.advance_queue() {
-                            app.status_message = Some("Loading next track...".to_string());
-                            let _ = net_tx.send(NetworkCommand::FetchStreamUrl(next.id)).await;
-                        }
-                    }
-                    AppEvent::PrevTrack => {
-                        if let Some(prev) = app.prev_track() {
-                            app.status_message = Some("Loading previous track...".to_string());
-                            let _ = net_tx.send(NetworkCommand::FetchStreamUrl(prev.id)).await;
-                        }
-                    }
-
-                    AppEvent::ToggleShuffle => {
-                        app.shuffle = !app.shuffle;
-                    }
-                    AppEvent::ToggleRepeat => {
-                        app.repeat = app.repeat.next();
-                    }
-
-                    AppEvent::PositionTick(_) => {}
                 }
             }
 
