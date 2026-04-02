@@ -189,15 +189,15 @@ async fn run_app(
                         if videos.is_empty() {
                             app.status_message = Some("No related videos found.".to_string());
                         } else {
-                            let mut iter = videos.into_iter();
-                            if let Some(first) = iter.next() {
-                                app.now_playing = Some(first.clone());
+                            // Add all to queue first, then advance normally so
+                            // now_playing only changes when the next track is ready
+                            for v in videos {
+                                app.queue.push_back(v);
+                            }
+                            if let Some(next) = app.advance_queue() {
                                 app.position_secs = 0;
                                 app.status_message = Some("Auto-playing related video...".to_string());
-                                let _ = net_tx.send(NetworkCommand::FetchStreamUrl(first.id)).await;
-                            }
-                            for rest in iter {
-                                app.queue.push_back(rest);
+                                let _ = net_tx.send(NetworkCommand::FetchStreamUrl(next.id)).await;
                             }
                         }
                     }
