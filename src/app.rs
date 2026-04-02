@@ -51,6 +51,7 @@ impl App {
     }
 
     /// Advance to next track. Returns the next VideoResult if any.
+    /// Does NOT clear now_playing if there is nothing to advance to.
     pub fn advance_queue(&mut self) -> Option<VideoResult> {
         match self.repeat {
             RepeatMode::One => return self.now_playing.clone(),
@@ -61,7 +62,12 @@ impl App {
                 }
                 self.queue = history.into();
             }
-            _ => {}
+            _ => {
+                // Nothing to advance to — leave now_playing untouched
+                if self.queue.is_empty() {
+                    return None;
+                }
+            }
         }
 
         if let Some(current) = self.now_playing.take() {
