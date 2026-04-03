@@ -135,6 +135,11 @@ fn stream_via_ffmpeg(
                     .map(|c| i16::from_le_bytes([c[0], c[1]]) as f32 / 32768.0)
                     .collect();
                 sink.append(SamplesBuffer::new(2, 44100, samples));
+                // Throttle: cap the sink queue to ~20 chunks (~1 second ahead)
+                // to prevent ffmpeg from buffering the entire track in memory.
+                while sink.len() > 20 {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
             }
             Err(_) => break, // process was killed (Stop/Skip)
         }
