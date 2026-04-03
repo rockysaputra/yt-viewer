@@ -6,7 +6,6 @@ use tokio::sync::mpsc;
 pub enum NetworkCommand {
     Search(String),
     FetchStreamUrl(String),
-    FetchRelated { channel: String, title: String },
 }
 
 pub async fn run_network_actor(
@@ -26,23 +25,7 @@ pub async fn run_network_actor(
                     }
                 }
             }
-            NetworkCommand::FetchRelated { channel, title } => {
-                let result = tokio::task::spawn_blocking(move || {
-                    youtube::get_related(&channel, &title)
-                })
-                .await
-                .unwrap_or_else(|e| Err(anyhow::anyhow!("spawn_blocking failed: {e}")));
-
-                match result {
-                    Ok(results) => {
-                        let _ = event_tx.send(AppEvent::RelatedVideos(results)).await;
-                    }
-                    Err(e) => {
-                        let _ = event_tx.send(AppEvent::NetworkError(e.to_string())).await;
-                    }
-                }
-            }
-            NetworkCommand::FetchStreamUrl(video_id) => {
+NetworkCommand::FetchStreamUrl(video_id) => {
                 // yt-dlp is blocking, run in spawn_blocking to not block the runtime
                 let result = tokio::task::spawn_blocking(move || {
                     youtube::get_audio_stream_url(&video_id)

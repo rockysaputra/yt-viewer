@@ -6,7 +6,6 @@ pub enum AppEvent {
 
     // Network events
     SearchResults(Vec<crate::youtube::VideoResult>),
-    RelatedVideos(Vec<crate::youtube::VideoResult>),
     StreamUrl(String),
     NetworkError(String),
 
@@ -22,7 +21,8 @@ pub enum AudioCommand {
     Resume,
     Seek(i64),
     SetVolume(f32),
-    Stop,
+    Skip,  // stop current track, stay ready for next Play
+    Stop,  // quit audio actor entirely
 }
 
 #[derive(Debug, Clone, PartialEq)]

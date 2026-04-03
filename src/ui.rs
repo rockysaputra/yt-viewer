@@ -9,20 +9,24 @@ use ratatui::{
 };
 
 pub fn render(f: &mut Frame, app: &App) {
-    let chunks = Layout::default()
+    let rows = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Length(3),
-            Constraint::Min(5),
-            Constraint::Length(5),
+            Constraint::Min(4),
             Constraint::Length(6),
         ])
         .split(f.size());
 
-    render_search(f, app, chunks[0]);
-    render_results(f, app, chunks[1]);
-    render_queue(f, app, chunks[2]);
-    render_now_playing(f, app, chunks[3]);
+    let middle = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([Constraint::Percentage(80), Constraint::Percentage(20)])
+        .split(rows[1]);
+
+    render_search(f, app, rows[0]);
+    render_results(f, app, middle[0]);
+    render_queue(f, app, middle[1]);
+    render_now_playing(f, app, rows[2]);
 }
 
 fn render_search(f: &mut Frame, app: &App, area: Rect) {
@@ -31,9 +35,22 @@ fn render_search(f: &mut Frame, app: &App, area: Rect) {
     } else {
         Style::default()
     };
+    let quota_color = if app.search_count >= 90 {
+        Color::Red
+    } else if app.search_count >= 70 {
+        Color::Yellow
+    } else {
+        Color::DarkGray
+    };
     let block = Block::default()
         .borders(Borders::ALL)
-        .title(" Search ")
+        .title(Line::from(vec![
+            Span::raw(" Search "),
+            Span::styled(
+                format!("[{}/100 searches today] ", app.search_count),
+                Style::default().fg(quota_color),
+            ),
+        ]))
         .border_style(border_style);
 
     let loading = if app.is_loading { " [searching...]" } else { "" };
@@ -75,14 +92,18 @@ fn render_results(f: &mut Frame, app: &App, area: Rect) {
             let prefix = if is_selected { "► " } else { "  " };
             let play_icon = if is_playing { "♪ " } else { "  " };
             let line = Line::from(vec![
-                Span::raw(format!("{prefix}{play_icon}{:<48}", truncate(&v.title, 46))),
+                Span::raw(format!("{prefix}{play_icon}{:<40}", truncate(&v.title, 38))),
                 Span::styled(
                     format!(" [{:>5}]", v.duration_display()),
                     Style::default().fg(Color::DarkGray),
                 ),
                 Span::styled(
-                    format!("  {}", truncate(&v.channel, 20)),
+                    format!("  {:<20}", truncate(&v.channel, 18)),
                     Style::default().fg(Color::Cyan),
+                ),
+                Span::styled(
+                    format!("  {}", v.published_at),
+                    Style::default().fg(Color::DarkGray),
                 ),
             ]);
             let style = if is_selected {
@@ -104,11 +125,11 @@ fn render_queue(f: &mut Frame, app: &App, area: Rect) {
     let block = Block::default()
         .borders(Borders::ALL)
         .title(format!(" Queue ({}) ", app.queue.len()));
+    let max_title = (area.width as usize).saturating_sub(12);
     let items: Vec<ListItem> = app
         .queue
         .iter()
-        .take(3)
-        .map(|v| ListItem::new(format!("  {} [{}]", truncate(&v.title, 55), v.duration_display())))
+        .map(|v| ListItem::new(format!("  {} [{}]", truncate(&v.title, max_title), v.duration_display())))
         .collect();
     let list = List::new(items).block(block);
     f.render_widget(list, area);

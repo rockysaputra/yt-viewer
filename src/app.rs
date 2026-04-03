@@ -16,6 +16,7 @@ pub struct App {
 
     // Playback
     pub now_playing: Option<VideoResult>,
+    pub pending_next: Option<VideoResult>,
     pub queue: VecDeque<VideoResult>,
     pub history: Vec<VideoResult>,
     pub position_secs: u64,
@@ -28,6 +29,8 @@ pub struct App {
     pub focus: Focus,
     pub status_message: Option<String>,
     pub is_loading: bool,
+    pub ignore_track_ended: bool,
+    pub search_count: u32,
 }
 
 impl App {
@@ -37,6 +40,7 @@ impl App {
             search_results: vec![],
             selected_result: 0,
             now_playing: None,
+            pending_next: None,
             queue: VecDeque::new(),
             history: vec![],
             position_secs: 0,
@@ -47,6 +51,8 @@ impl App {
             focus: Focus::Search,
             status_message: None,
             is_loading: false,
+            ignore_track_ended: false,
+            search_count: 0,
         }
     }
 
@@ -89,6 +95,38 @@ impl App {
         let next = self.queue.pop_front();
         self.now_playing = next.clone();
         next
+    }
+
+    /// Pop the next track from queue (for auto-advance). Does NOT touch now_playing.
+    pub fn peek_next_queue(&mut self) -> Option<VideoResult> {
+        match self.repeat {
+            RepeatMode::One => return self.now_playing.clone(),
+            RepeatMode::All if self.queue.is_empty() => {
+                let mut history = self.history.drain(..).collect::<Vec<_>>();
+                if let Some(current) = &self.now_playing {
+                    history.push(current.clone());
+                }
+                self.queue = history.into();
+            }
+            _ => {
+                if self.queue.is_empty() {
+                    return None;
+                }
+            }
+        }
+
+        if self.shuffle && self.queue.len() > 1 {
+            let idx = rand_usize() % self.queue.len();
+            let items: Vec<_> = self.queue.drain(..).collect();
+            let chosen = items[idx].clone();
+            self.queue = items
+                .into_iter()
+                .filter(|v| v.id != chosen.id)
+                .collect::<VecDeque<_>>();
+            return Some(chosen);
+        }
+
+        self.queue.pop_front()
     }
 
     pub fn prev_track(&mut self) -> Option<VideoResult> {
@@ -159,6 +197,7 @@ mod tests {
             title: id.to_string(),
             channel: "ch".to_string(),
             duration_secs: 60,
+            published_at: String::new(),
         }
     }
 }

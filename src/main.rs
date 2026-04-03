@@ -56,7 +56,9 @@ async fn run_app(
     tokio::spawn(run_network_actor(net_rx, event_tx.clone(), api_key));
     audio::spawn_audio_thread(audio_rx, event_tx.clone());
 
+    let mut quota = config::QuotaState::load();
     let mut app = App::new();
+    app.search_count = quota.count;
     let mut tick = tokio::time::interval(tokio::time::Duration::from_secs(1));
 
     loop {
@@ -74,6 +76,8 @@ async fn run_app(
                                 }
                                 (KeyCode::Enter, _) => {
                                     if !app.search_input.is_empty() {
+                                        quota.increment();
+                                        app.search_count = quota.count;
                                         app.is_loading = true;
                                         app.status_message = Some("Searching...".to_string());
                                         let _ = net_tx.send(NetworkCommand::Search(app.search_input.clone())).await;
@@ -106,6 +110,7 @@ async fn run_app(
                                 }
                                 (KeyCode::Enter, _) => {
                                     if let Some(video) = app.search_results.get(app.selected_result).cloned() {
+                                        app.pending_next = None; // cancel any pending auto-advance
                                         app.now_playing = Some(video.clone());
                                         app.position_secs = 0;
                                         app.is_loading = true;
@@ -123,17 +128,33 @@ async fn run_app(
                                     let cmd = if app.is_paused { AudioCommand::Pause } else { AudioCommand::Resume };
                                     let _ = audio_tx.send(cmd).await;
                                 }
-                                (KeyCode::Left, _) => { let _ = audio_tx.send(AudioCommand::Seek(-10)).await; }
-                                (KeyCode::Right, _) => { let _ = audio_tx.send(AudioCommand::Seek(10)).await; }
+                                (KeyCode::Left, _) => {
+                                    app.position_secs = app.position_secs.saturating_sub(10);
+                                    app.ignore_track_ended = true;
+                                    let _ = audio_tx.send(AudioCommand::Seek(app.position_secs as i64)).await;
+                                }
+                                (KeyCode::Right, _) => {
+                                    app.position_secs += 10;
+                                    app.ignore_track_ended = true;
+                                    let _ = audio_tx.send(AudioCommand::Seek(app.position_secs as i64)).await;
+                                }
                                 (KeyCode::Char('n'), _) => {
                                     if let Some(next) = app.advance_queue() {
+                                        app.pending_next = None;
+                                        app.position_secs = 0;
+                                        app.ignore_track_ended = true;
                                         app.status_message = Some("Loading next track...".to_string());
+                                        let _ = audio_tx.send(AudioCommand::Skip).await;
                                         let _ = net_tx.send(NetworkCommand::FetchStreamUrl(next.id)).await;
                                     }
                                 }
                                 (KeyCode::Char('b'), _) => {
                                     if let Some(prev) = app.prev_track() {
+                                        app.pending_next = None;
+                                        app.position_secs = 0;
+                                        app.ignore_track_ended = true;
                                         app.status_message = Some("Loading previous track...".to_string());
+                                        let _ = audio_tx.send(AudioCommand::Skip).await;
                                         let _ = net_tx.send(NetworkCommand::FetchStreamUrl(prev.id)).await;
                                     }
                                 }
@@ -162,7 +183,15 @@ async fn run_app(
 
                     AppEvent::StreamUrl(url) => {
                         app.is_loading = false;
-                        app.status_message = Some("Downloading audio...".to_string());
+                        // If this stream was triggered by auto-advance, promote pending_next → now_playing
+                        if let Some(next) = app.pending_next.take() {
+                            if let Some(current) = app.now_playing.take() {
+                                app.history.push(current);
+                            }
+                            app.now_playing = Some(next);
+                            app.position_secs = 0;
+                        }
+                        app.status_message = Some("Playing...".to_string());
                         let _ = audio_tx.send(AudioCommand::Play(url)).await;
                     }
 
@@ -172,31 +201,13 @@ async fn run_app(
                     }
 
                     AppEvent::TrackEnded => {
-                        app.status_message = None;
-                        if let Some(next) = app.advance_queue() {
-                            app.status_message = Some("Loading next track...".to_string());
-                            let _ = net_tx.send(NetworkCommand::FetchStreamUrl(next.id)).await;
-                        } else if let Some(ref current) = app.now_playing.clone() {
-                            app.status_message = Some("Fetching related videos...".to_string());
-                            let _ = net_tx.send(NetworkCommand::FetchRelated {
-                                channel: current.channel.clone(),
-                                title: current.title.clone(),
-                            }).await;
-                        }
-                    }
-
-                    AppEvent::RelatedVideos(videos) => {
-                        if videos.is_empty() {
-                            app.status_message = Some("No related videos found.".to_string());
+                        if app.ignore_track_ended {
+                            app.ignore_track_ended = false;
                         } else {
-                            // Add all to queue first, then advance normally so
-                            // now_playing only changes when the next track is ready
-                            for v in videos {
-                                app.queue.push_back(v);
-                            }
-                            if let Some(next) = app.advance_queue() {
-                                app.position_secs = 0;
-                                app.status_message = Some("Auto-playing related video...".to_string());
+                            app.status_message = None;
+                            if let Some(next) = app.peek_next_queue() {
+                                app.pending_next = Some(next.clone());
+                                app.status_message = Some("Loading next track...".to_string());
                                 let _ = net_tx.send(NetworkCommand::FetchStreamUrl(next.id)).await;
                             }
                         }

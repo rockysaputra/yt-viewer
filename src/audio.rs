@@ -30,6 +30,7 @@ async fn run_audio_actor(
         Err(e) => { eprintln!("Sink init failed: {e}"); return; }
     });
     let current_child: ChildHandle = Arc::new(Mutex::new(None));
+    let mut current_url: Option<String> = None;
 
     while let Some(cmd) = cmd_rx.recv().await {
         match cmd {
@@ -37,19 +38,39 @@ async fn run_audio_actor(
                 kill_child(&current_child);
                 sink.stop();
                 sink.play();
+                current_url = Some(url.clone());
 
                 let child_ref = current_child.clone();
                 let sink_ref = sink.clone();
                 let tx = event_tx.clone();
 
                 tokio::task::spawn_blocking(move || {
-                    stream_via_ffmpeg(&url, &sink_ref, child_ref, tx);
+                    stream_via_ffmpeg(&url, 0, &sink_ref, child_ref, tx);
                 });
             }
             AudioCommand::Pause => sink.pause(),
             AudioCommand::Resume => sink.play(),
             AudioCommand::SetVolume(v) => sink.set_volume(v),
-            AudioCommand::Seek(_) => {}
+            AudioCommand::Seek(abs_secs) => {
+                if let Some(url) = current_url.clone() {
+                    kill_child(&current_child);
+                    sink.stop();
+                    sink.play();
+
+                    let child_ref = current_child.clone();
+                    let sink_ref = sink.clone();
+                    let tx = event_tx.clone();
+                    let seek_secs = abs_secs.max(0) as u64;
+
+                    tokio::task::spawn_blocking(move || {
+                        stream_via_ffmpeg(&url, seek_secs, &sink_ref, child_ref, tx);
+                    });
+                }
+            }
+            AudioCommand::Skip => {
+                kill_child(&current_child);
+                sink.stop();
+            }
             AudioCommand::Stop => {
                 kill_child(&current_child);
                 sink.stop();
@@ -70,19 +91,20 @@ fn kill_child(child: &ChildHandle) {
 /// Audio starts playing within ~1 second regardless of file size.
 fn stream_via_ffmpeg(
     url: &str,
+    seek_secs: u64,
     sink: &Arc<Sink>,
     child_ref: ChildHandle,
     event_tx: mpsc::Sender<AppEvent>,
 ) {
+    let seek_str = seek_secs.to_string();
+    let args: Vec<&str> = if seek_secs > 0 {
+        vec!["-ss", &seek_str, "-i", url, "-f", "s16le", "-ar", "44100", "-ac", "2", "-loglevel", "quiet", "pipe:1"]
+    } else {
+        vec!["-i", url, "-f", "s16le", "-ar", "44100", "-ac", "2", "-loglevel", "quiet", "pipe:1"]
+    };
+
     let mut child = match std::process::Command::new("ffmpeg")
-        .args([
-            "-i", url,
-            "-f", "s16le",      // signed 16-bit little-endian PCM
-            "-ar", "44100",     // 44100 Hz
-            "-ac", "2",         // stereo
-            "-loglevel", "quiet",
-            "pipe:1",
-        ])
+        .args(&args)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
         .spawn()
@@ -102,10 +124,11 @@ fn stream_via_ffmpeg(
     // 16KB ≈ 46ms of stereo 44100Hz i16 audio — small enough for low latency
     let mut reader = std::io::BufReader::new(stdout);
     let mut buf = [0u8; 16384];
+    let mut natural_end = false;
 
     loop {
         match reader.read(&mut buf) {
-            Ok(0) => break,
+            Ok(0) => { natural_end = true; break; }
             Ok(n) => {
                 let samples: Vec<f32> = buf[..n]
                     .chunks_exact(2)
@@ -117,13 +140,19 @@ fn stream_via_ffmpeg(
         }
     }
 
-    // Clean up
+    // Clean up ffmpeg process
     if let Some(mut c) = child_ref.lock().unwrap().take() {
         let _ = c.kill();
         let _ = c.wait();
     }
 
-    let _ = event_tx.blocking_send(AppEvent::TrackEnded);
+    if natural_end {
+        // Wait for rodio to finish draining its buffer before signalling end.
+        // If sink.stop() is called (new Play/Stop command), sleep_until_end returns immediately.
+        sink.sleep_until_end();
+        let _ = event_tx.blocking_send(AppEvent::TrackEnded);
+    }
+    // If killed (skip/stop), no TrackEnded — the new command handles state.
 }
 
 #[cfg(test)]

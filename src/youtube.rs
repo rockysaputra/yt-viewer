@@ -7,6 +7,7 @@ pub struct VideoResult {
     pub title: String,
     pub channel: String,
     pub duration_secs: u64,
+    pub published_at: String, // "YYYY-MM-DD"
 }
 
 impl VideoResult {
@@ -30,7 +31,7 @@ struct SearchItem {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SearchItemId {
-    video_id: String,
+    video_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -51,6 +52,8 @@ struct VideoSnippet {
     title: String,
     #[serde(rename = "channelTitle")]
     channel_title: String,
+    #[serde(rename = "publishedAt", default)]
+    published_at: String, // "2024-01-15T10:30:00Z"
 }
 
 #[derive(Deserialize)]
@@ -82,25 +85,29 @@ pub fn parse_iso8601_duration(s: &str) -> u64 {
 pub async fn search(query: &str, api_key: &str) -> Result<Vec<VideoResult>> {
     let client = reqwest::Client::new();
 
-    let search_resp: SearchResponse = client
+    let raw_search = client
         .get("https://www.googleapis.com/youtube/v3/search")
         .query(&[
             ("part", "id"),
             ("type", "video"),
-            ("maxResults", "10"),
+            ("maxResults", "25"),
+            ("order","viewCount"),
             ("q", query),
             ("key", api_key),
         ])
         .send()
         .await?
         .error_for_status()?
-        .json()
+        .text()
         .await?;
+
+    let search_resp: SearchResponse = serde_json::from_str(&raw_search)
+        .map_err(|e| anyhow::anyhow!("Search JSON parse error: {e}\nRaw: {raw_search}"))?;
 
     let ids: Vec<String> = search_resp
         .items
         .into_iter()
-        .map(|i| i.id.video_id)
+        .filter_map(|i| i.id.video_id)
         .collect();
 
     if ids.is_empty() {
@@ -108,7 +115,7 @@ pub async fn search(query: &str, api_key: &str) -> Result<Vec<VideoResult>> {
     }
 
     let ids_str = ids.join(",");
-    let video_resp: VideoListResponse = client
+    let raw = client
         .get("https://www.googleapis.com/youtube/v3/videos")
         .query(&[
             ("part", "snippet,contentDetails"),
@@ -118,8 +125,11 @@ pub async fn search(query: &str, api_key: &str) -> Result<Vec<VideoResult>> {
         .send()
         .await?
         .error_for_status()?
-        .json()
+        .text()
         .await?;
+
+    let video_resp: VideoListResponse = serde_json::from_str(&raw)
+        .map_err(|e| anyhow::anyhow!("JSON parse error: {e}\nRaw response: {raw}"))?;
 
     Ok(video_resp
         .items
@@ -129,47 +139,9 @@ pub async fn search(query: &str, api_key: &str) -> Result<Vec<VideoResult>> {
             title: v.snippet.title,
             channel: v.snippet.channel_title,
             duration_secs: parse_iso8601_duration(&v.content_details.duration),
+            published_at: v.snippet.published_at.get(..10).unwrap_or("").to_string(),
         })
         .collect())
-}
-
-/// Fetch related videos via yt-dlp search (YouTube API relatedToVideoId is deprecated).
-/// Searches for more music from the same channel/artist.
-pub fn get_related(channel: &str, title: &str) -> Result<Vec<VideoResult>> {
-    // Search for similar content: channel name + song topic
-    let query = format!("ytsearch5:{channel} music");
-    let output = std::process::Command::new("yt-dlp")
-        .args([
-            "--flat-playlist",
-            "--print", "%(id)s\t%(title)s\t%(channel)s\t%(duration)s",
-            "--no-warnings",
-            &query,
-        ])
-        .output()?;
-
-    if !output.status.success() {
-        anyhow::bail!("yt-dlp search failed: {}", String::from_utf8_lossy(&output.stderr));
-    }
-
-    let stdout = String::from_utf8(output.stdout)?;
-    let results = stdout
-        .lines()
-        .filter(|line| !line.trim().is_empty())
-        .filter_map(|line| {
-            let parts: Vec<&str> = line.splitn(4, '\t').collect();
-            if parts.len() < 4 { return None; }
-            // Skip the current track if it appears in results
-            if parts[1] == title { return None; }
-            Some(VideoResult {
-                id: parts[0].to_string(),
-                title: parts[1].to_string(),
-                channel: parts[2].to_string(),
-                duration_secs: parts[3].parse().unwrap_or(0),
-            })
-        })
-        .collect();
-
-    Ok(results)
 }
 
 
